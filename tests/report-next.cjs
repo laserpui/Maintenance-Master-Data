@@ -2,7 +2,7 @@
 const fs=require('fs'),path=require('path'),assert=require('assert/strict');
 const harness=fs.readFileSync(path.join(__dirname,'run.cjs'),'utf8').split('let passed=0;')[0];const {added,update}=new Function('require','__dirname',harness+'\nreturn {added,update};')(require,__dirname);const url='https://docs.google.com/spreadsheets/d/test_database/edit';
 const e=added({first_pm_date:'2026-01-01',end_date:'2026-12-31'});update(e,e.data().Maintenance[0],{status:'COMPLETED',actual_pm_date:'2026-01-01'});update(e,e.data().Maintenance[1],{job_number:'00077'});const before=JSON.stringify(e.data());
-for(const month of ['2026-07','2026-10','2027-01','2027-04','2028-07']){const r=e.call('getMonthlyReport',url,{month});assert.equal(r.count,1);assert.ok(r.text.includes('ครั้งที่ 2/4'));assert.ok(r.text.includes('00077'));}
+for(const month of ['2026-07','2026-10','2027-01','2027-04','2028-07']){const r=e.call('getMonthlyReport',url,{month});assert.equal(r.count,1);assert.ok(r.text.includes('ครั้งที่ 2/4'));assert.ok(r.text.includes('.....'));assert.ok(!r.text.includes('00077'));assert.equal(e.data().Maintenance[1].job_number,'00077');}
 for(const month of ['2027-02','2027-05','2028-08'])assert.equal(e.call('getMonthlyReport',url,{month}).count,0);assert.equal(e.call('getMonthlyReport',url,{month:'2027-01',include_carry:false}).count,0);assert.equal(JSON.stringify(e.data()),before);
 update(e,e.data().Maintenance[1],{status:'COMPLETED',actual_pm_date:'2026-04-01'});assert.ok(e.call('getMonthlyReport',url,{month:'2027-01'}).text.includes('ครั้งที่ 3/4'));
 const a=fs.readFileSync(path.join(__dirname,'../app.js'),'utf8');assert.ok(!a.includes('reportItems'));assert.ok(!a.includes('reportCount'));
