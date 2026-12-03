@@ -107,13 +107,14 @@ function applyChanges_(ss,changes,snapshot) {
  }); SpreadsheetApp.flush();
 }
 function commit_(ss,operation,changes,reason,snapshot) {
+ const changedAt=timestamp_();
  const before=JSON.stringify(changes.map(c=>({sheet:c.sheet,value:c.before}))), after=JSON.stringify(changes);
  if(before.length>45000||after.length>45000)fail_('รายการใหญ่เกินขนาด History กรุณาแบ่งการเพิ่มรอบเป็นช่วงเล็กลง');
- writeRows_(ss,'History',[{history_id:uuid_(),entity_type:'OPERATION',entity_id:(changes[0].after||changes[0].before)[KEYS[changes[0].sheet]],action:'PREPARED',before_json:before,after_json:after,reason:text_(reason),changed_at:timestamp_(),changed_by:user_(),operation_id:operation}]);
+ writeRows_(ss,'History',[{history_id:uuid_(),entity_type:'OPERATION',entity_id:(changes[0].after||changes[0].before)[KEYS[changes[0].sheet]],action:'PREPARED',before_json:before,after_json:after,reason:text_(reason),changed_at:changedAt,changed_by:user_(),operation_id:operation}]);
  SpreadsheetApp.flush();
  try { applyChanges_(ss,changes,snapshot); writeRows_(ss,'History',[{history_id:uuid_(),entity_type:'OPERATION',entity_id:operation,action:'COMMITTED',before_json:'',after_json:'',reason:'',changed_at:timestamp_(),changed_by:user_(),operation_id:operation}]); SpreadsheetApp.flush(); }
  catch(e){fail_('การบันทึกยังไม่ครบ คง Operation ID '+operation+' ไว้และกดกู้คืน/ลองบันทึกซ้ำ: '+e.message);}
- return {message:changes.some(c=>!c.after)?'ลบข้อมูลสำเร็จ':'บันทึกสำเร็จ',operation_id:operation,entity_id:(changes[0].after||changes[0].before)[KEYS[changes[0].sheet]],rounds:changes.filter(c=>c.sheet==='Maintenance'&&!c.before).length};
+ return {history_changed_at:changedAt,message:changes.some(c=>!c.after)?'ลบข้อมูลสำเร็จ':'บันทึกสำเร็จ',operation_id:operation,entity_id:(changes[0].after||changes[0].before)[KEYS[changes[0].sheet]],rounds:changes.filter(c=>c.sheet==='Maintenance'&&!c.before).length};
 }
 function mutate_(url,p,build) {
  return withLock_(()=>{const ss=openDatabase_(url); writable_(ss); const d=readAll_(ss); const op=required_(p.operation_id,'Operation ID'); if(!/^[A-Za-z0-9_-]{8,100}$/.test(op))fail_('Operation ID ไม่ถูกต้อง');
@@ -121,7 +122,7 @@ function mutate_(url,p,build) {
  const prepared=pending_(d); const same=prepared.find(h=>h.operation_id===op);
  if(same){if(same.changed_by!==user_()&&!isAdmin_())fail_('ให้ผู้ทำรายการเดิมหรือผู้ดูแลกู้คืน'); return reconcile_(ss,same);}
  if(prepared.length) fail_('มีรายการบันทึกไม่ครบ '+prepared[0].operation_id+' กรุณากู้คืนใน Settings ก่อน');
- const changes=build(d); if(!changes.length)fail_('ไม่มีข้อมูลเปลี่ยนแปลง'); const result=commit_(ss,op,changes,p.change_reason||p.reason||'',d); const keys=KEYS; changes.forEach(c=>{const rows=d[c.sheet],entity=c.before||c.after,i=rows.findIndex(x=>x[keys[c.sheet]]===entity[keys[c.sheet]]);if(!c.after){if(i>=0)rows.splice(i,1);}else if(i<0)rows.push(c.after);else rows[i]=c.after;});d.History.push({action:'PREPARED',operation_id:op,changed_at:timestamp_(),changed_by:user_(),reason:p.change_reason||p.reason||'',after_json:JSON.stringify(changes)},{action:'COMMITTED',operation_id:op}); result.data=appData_(d,p.view_month||today_().slice(0,7));return result; });
+ const changes=build(d); if(!changes.length)fail_('ไม่มีข้อมูลเปลี่ยนแปลง'); const result=commit_(ss,op,changes,p.change_reason||p.reason||'',d); const keys=KEYS; changes.forEach(c=>{const rows=d[c.sheet],entity=c.before||c.after,i=rows.findIndex(x=>x[keys[c.sheet]]===entity[keys[c.sheet]]);if(!c.after){if(i>=0)rows.splice(i,1);}else if(i<0)rows.push(c.after);else rows[i]=c.after;});d.History.push({action:'PREPARED',operation_id:op,changed_at:result.history_changed_at,changed_by:user_(),reason:p.change_reason||p.reason||'',after_json:JSON.stringify(changes)},{action:'COMMITTED',operation_id:op}); delete result.history_changed_at; result.data=appData_(d,p.view_month||today_().slice(0,7));return result; });
 }
 function reconcile_(ss,h) { applyChanges_(ss,JSON.parse(h.after_json)); writeRows_(ss,'History',[{history_id:uuid_(),entity_type:'OPERATION',entity_id:h.operation_id,action:'COMMITTED',before_json:'',after_json:'',reason:'reconciled',changed_at:timestamp_(),changed_by:user_(),operation_id:h.operation_id}]); SpreadsheetApp.flush(); return {message:'กู้คืนรายการครบแล้ว',operation_id:h.operation_id}; }
 function retryOperation(url,p) {return mutate_(url,p,()=>fail_('ไม่พบรายการที่รอกู้คืน'));}
