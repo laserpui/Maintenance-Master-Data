@@ -29,7 +29,7 @@ function allowedFrontendOrigin_(origin) {
  return MM_DEPLOYMENT.frontendOrigins.concat(configured).includes(origin);
 }
 function bridgeCall(url,method,payload) {
- const functions={setupDatabase,getAppData,previewSchedule,saveMachine,saveContract,saveMaintenance,saveSetting,getMonthlyReport,retryOperation};
+ const functions={setupDatabase,getAppData,previewSchedule,saveMachine,saveContract,saveMaintenance,saveSetting,deleteRecord,getMonthlyReport,retryOperation};
  if(!Object.prototype.hasOwnProperty.call(functions,method))throw new Error('ไม่อนุญาตคำสั่งนี้');
  return functions[method](url,payload);
 }
@@ -71,7 +71,7 @@ function setupDatabase(url) { return withLock_(()=>{const ss=openDatabase_(url);
  Object.keys(SCHEMA).forEach(name=>{let s=ss.getSheetByName(name); if(!s){const empty=ss.getSheets().find(x=>x.getLastRow()===0&&!Object.keys(SCHEMA).includes(x.getName())); s=empty ? empty.setName(name) : ss.insertSheet(name);} if(!s.getLastRow()){s.getRange(1,1,1,SCHEMA[name].length).setValues([SCHEMA[name]]); s.setFrozenRows(1);}});
  return {message:'สร้าง 5 ชีตและหัวตารางแล้ว ไม่มีการเพิ่มข้อมูลตัวอย่าง'};
  }); }
-function readAll_(ss) { checkSchema_(ss); const data={}; Object.keys(SCHEMA).forEach(name=>{const values=ss.getSheetByName(name).getDataRange().getValues(); data[name]=values.slice(1).filter(row=>row.some(v=>v!=='')).map(row=>Object.fromEntries(SCHEMA[name].map((h,i)=>[h,row[i] instanceof Date ? Utilities.formatDate(row[i],'Asia/Bangkok',h.endsWith('_at')?"yyyy-MM-dd'T'HH:mm:ssXXX":'yyyy-MM-dd') : row[i]]))); }); return data; }
+function readAll_(ss) { checkSchema_(ss); const data={};Object.defineProperty(data,'_rowNumbers',{value:{}}); Object.keys(SCHEMA).forEach(name=>{const values=ss.getSheetByName(name).getDataRange().getValues(); data._rowNumbers[name]={};if(KEYS[name])values.forEach((r,i)=>{if(i>0&&r[SCHEMA[name].indexOf(KEYS[name])]!=='')data._rowNumbers[name][String(r[SCHEMA[name].indexOf(KEYS[name])])]=i+1;}); data[name]=values.slice(1).filter(row=>row.some(v=>v!=='')).map(row=>Object.fromEntries(SCHEMA[name].map((h,i)=>[h,row[i] instanceof Date ? Utilities.formatDate(row[i],'Asia/Bangkok',h.endsWith('_at')?"yyyy-MM-dd'T'HH:mm:ssXXX":'yyyy-MM-dd') : row[i]]))); }); return data; }
 function row_(name,obj) { return SCHEMA[name].map(h=>obj[h]==null?'':obj[h]); }
 function safeCell_(v) { return typeof v==='string' && /^[=+@\-\t\r]/.test(v) ? "'"+v : v; }
 function writeRows_(ss,name,rows) { if(!rows.length)return; const sh=ss.getSheetByName(name); sh.getRange(sh.getLastRow()+1,1,rows.length,SCHEMA[name].length).setNumberFormat('@').setValues(rows.map(o=>row_(name,o).map(safeCell_))); }
@@ -81,13 +81,21 @@ function applyChanges_(ss,changes,snapshot) {
  const d=snapshot||readAll_(ss);
  Object.keys(KEYS).forEach(name=>{
   const key=KEYS[name], append=[],updates=[];
+  const rowIndex=id=>d._rowNumbers[name][String(id)];
   changes.filter(c=>c.sheet===name).forEach(c=>{
-   const i=d[name].findIndex(r=>String(r[key])===String(c.after[key]));
+   const entity=c.after||c.before;
+   let i=c.before?d[name].findIndex(r=>String(r[key])===String(c.before[key])):-1;
+   if(i<0&&c.after)i=d[name].findIndex(r=>String(r[key])===String(c.after[key]));
+   if(!c.after){
+    if(i<0)return;
+    if(JSON.stringify(row_(name,d[name][i]))!==JSON.stringify(row_(name,c.before)))fail_('ข้อมูลเปลี่ยนระหว่างลบ กรุณาตรวจ History: '+name);
+    updates.push({index:rowIndex(entity[key]),value:SCHEMA[name].map(()=>'' )});return;
+   }
    if(i<0){if(c.before)fail_('ไม่พบแถวสำหรับกู้คืน '+name);append.push(c.after);return;}
    const current=d[name][i];
    if(JSON.stringify(row_(name,current))===JSON.stringify(row_(name,c.after)))return;
    if(!c.before||JSON.stringify(row_(name,current))!==JSON.stringify(row_(name,c.before)))fail_('ข้อมูลเปลี่ยนระหว่างกู้คืน กรุณาให้ผู้ดูแลตรวจ History: '+name);
-   updates.push({index:i+2,value:row_(name,c.after).map(safeCell_)});
+   updates.push({index:rowIndex(current[key]),value:row_(name,c.after).map(safeCell_)});
   });
   updates.sort((a,b)=>a.index-b.index);
   // Batch contiguous updates; contract extensions usually touch one contiguous range.
@@ -101,11 +109,11 @@ function applyChanges_(ss,changes,snapshot) {
 function commit_(ss,operation,changes,reason,snapshot) {
  const before=JSON.stringify(changes.map(c=>({sheet:c.sheet,value:c.before}))), after=JSON.stringify(changes);
  if(before.length>45000||after.length>45000)fail_('รายการใหญ่เกินขนาด History กรุณาแบ่งการเพิ่มรอบเป็นช่วงเล็กลง');
- writeRows_(ss,'History',[{history_id:uuid_(),entity_type:'OPERATION',entity_id:changes[0].after[KEYS[changes[0].sheet]],action:'PREPARED',before_json:before,after_json:after,reason:text_(reason),changed_at:timestamp_(),changed_by:user_(),operation_id:operation}]);
+ writeRows_(ss,'History',[{history_id:uuid_(),entity_type:'OPERATION',entity_id:(changes[0].after||changes[0].before)[KEYS[changes[0].sheet]],action:'PREPARED',before_json:before,after_json:after,reason:text_(reason),changed_at:timestamp_(),changed_by:user_(),operation_id:operation}]);
  SpreadsheetApp.flush();
  try { applyChanges_(ss,changes,snapshot); writeRows_(ss,'History',[{history_id:uuid_(),entity_type:'OPERATION',entity_id:operation,action:'COMMITTED',before_json:'',after_json:'',reason:'',changed_at:timestamp_(),changed_by:user_(),operation_id:operation}]); SpreadsheetApp.flush(); }
  catch(e){fail_('การบันทึกยังไม่ครบ คง Operation ID '+operation+' ไว้และกดกู้คืน/ลองบันทึกซ้ำ: '+e.message);}
- return {message:'บันทึกสำเร็จ',operation_id:operation,entity_id:changes[0].after[KEYS[changes[0].sheet]],rounds:changes.filter(c=>c.sheet==='Maintenance'&&!c.before).length};
+ return {message:changes.some(c=>!c.after)?'ลบข้อมูลสำเร็จ':'บันทึกสำเร็จ',operation_id:operation,entity_id:(changes[0].after||changes[0].before)[KEYS[changes[0].sheet]],rounds:changes.filter(c=>c.sheet==='Maintenance'&&!c.before).length};
 }
 function mutate_(url,p,build) {
  return withLock_(()=>{const ss=openDatabase_(url); writable_(ss); const d=readAll_(ss); const op=required_(p.operation_id,'Operation ID'); if(!/^[A-Za-z0-9_-]{8,100}$/.test(op))fail_('Operation ID ไม่ถูกต้อง');
@@ -113,16 +121,16 @@ function mutate_(url,p,build) {
  const prepared=pending_(d); const same=prepared.find(h=>h.operation_id===op);
  if(same){if(same.changed_by!==user_()&&!isAdmin_())fail_('ให้ผู้ทำรายการเดิมหรือผู้ดูแลกู้คืน'); return reconcile_(ss,same);}
  if(prepared.length) fail_('มีรายการบันทึกไม่ครบ '+prepared[0].operation_id+' กรุณากู้คืนใน Settings ก่อน');
- const changes=build(d); if(!changes.length)fail_('ไม่มีข้อมูลเปลี่ยนแปลง'); const result=commit_(ss,op,changes,p.change_reason||p.reason||'',d); const keys=KEYS; changes.forEach(c=>{const rows=d[c.sheet],i=rows.findIndex(x=>x[keys[c.sheet]]===c.after[keys[c.sheet]]);if(i<0)rows.push(c.after);else rows[i]=c.after;});d.History.push({action:'PREPARED',operation_id:op,changed_at:timestamp_(),changed_by:user_(),reason:p.change_reason||p.reason||'',after_json:JSON.stringify(changes)},{action:'COMMITTED',operation_id:op}); result.data=appData_(d,p.view_month||today_().slice(0,7));return result; });
+ const changes=build(d); if(!changes.length)fail_('ไม่มีข้อมูลเปลี่ยนแปลง'); const result=commit_(ss,op,changes,p.change_reason||p.reason||'',d); const keys=KEYS; changes.forEach(c=>{const rows=d[c.sheet],entity=c.before||c.after,i=rows.findIndex(x=>x[keys[c.sheet]]===entity[keys[c.sheet]]);if(!c.after){if(i>=0)rows.splice(i,1);}else if(i<0)rows.push(c.after);else rows[i]=c.after;});d.History.push({action:'PREPARED',operation_id:op,changed_at:timestamp_(),changed_by:user_(),reason:p.change_reason||p.reason||'',after_json:JSON.stringify(changes)},{action:'COMMITTED',operation_id:op}); result.data=appData_(d,p.view_month||today_().slice(0,7));return result; });
 }
 function reconcile_(ss,h) { applyChanges_(ss,JSON.parse(h.after_json)); writeRows_(ss,'History',[{history_id:uuid_(),entity_type:'OPERATION',entity_id:h.operation_id,action:'COMMITTED',before_json:'',after_json:'',reason:'reconciled',changed_at:timestamp_(),changed_by:user_(),operation_id:h.operation_id}]); SpreadsheetApp.flush(); return {message:'กู้คืนรายการครบแล้ว',operation_id:h.operation_id}; }
 function retryOperation(url,p) {return mutate_(url,p,()=>fail_('ไม่พบรายการที่รอกู้คืน'));}
 function cleanMachine_(p,old,d) {
  const m={}; ['maintenance_code','brand','model','serial_number','customer_name','site_name','phone','contact_name','service_area','customer_type','notes'].forEach(k=>m[k]=text_(p[k]));
  ['maintenance_code','brand','model','serial_number','customer_name','service_area','customer_type'].forEach(k=>required_(m[k],k));
- if(old&&m.maintenance_code!==old.maintenance_code)fail_('เปลี่ยน Maintenance Code ไม่ได้');
- if(!old&&d.Machines.some(x=>x.maintenance_code.toLowerCase()===m.maintenance_code.toLowerCase()))fail_('Maintenance Code ซ้ำ');
- const duplicate=d.Machines.find(x=>x.maintenance_code!==m.maintenance_code&&x.brand.toLowerCase()===m.brand.toLowerCase()&&x.model.toLowerCase()===m.model.toLowerCase()&&x.serial_number.toLowerCase()===m.serial_number.toLowerCase());
+ 
+ if(d.Machines.some(x=>x.maintenance_code!==(old&&old.maintenance_code)&&x.maintenance_code.toLowerCase()===m.maintenance_code.toLowerCase()))fail_('Maintenance Code ซ้ำ');
+ const duplicate=d.Machines.find(x=>x.maintenance_code!==(old&&old.maintenance_code)&&x.brand.toLowerCase()===m.brand.toLowerCase()&&x.model.toLowerCase()===m.model.toLowerCase()&&x.serial_number.toLowerCase()===m.serial_number.toLowerCase());
  if(duplicate&&!bool_(p.confirm_duplicate_serial))fail_('พบ S/N + Brand + Model ซ้ำกับ '+duplicate.maintenance_code+' กรุณาตรวจและยืนยันก่อนบันทึก');
  m.install_date=date_(p.install_date,true); m.machine_status=p.machine_status||'ACTIVE'; if(!['ACTIVE','INACTIVE'].includes(m.machine_status))fail_('สถานะเครื่องไม่ถูกต้อง');
  return Object.assign(m,{created_at:old?old.created_at:timestamp_(),updated_at:timestamp_(),revision:old?Number(old.revision)+1:1});
@@ -168,11 +176,11 @@ function contractChanges_(p,d,code) {
  });
  dates.slice(existing.length).forEach((s,i)=>changes.push({sheet:'Maintenance',before:null,after:{pm_id:uuid_(),contract_id:c.contract_id,maintenance_code:code,round_no:existing.length+i+1,round_total:dates.length,original_due_date:s,appointment_date:'',actual_pm_date:'',status:s<=today_()?'PENDING':'UPCOMING',job_number:'',reason:'',po_number:c.po_number,qt_number:c.qt_number,is_package:c.is_package,has_attachment:false,notes:'',created_at:timestamp_(),updated_at:timestamp_(),revision:1}})); return changes;
 }
-function saveMachine(url,p) { return mutate_(url,p,d=>{const old=p.edit_code?d.Machines.find(x=>x.maintenance_code===p.edit_code):null; if(p.edit_code&&!old)fail_('ไม่พบเครื่อง'); revision_(old,p); const m=cleanMachine_(p,old,d); const changes=[{sheet:'Machines',before:old,after:m}]; if(p.contract){if(old)fail_('กรุณาเพิ่มสัญญาจากรายละเอียดเครื่อง'); changes.push(...contractChanges_(p.contract,d,m.maintenance_code));} return changes;}); }
+function saveMachine(url,p) { return mutate_(url,p,d=>{const old=p.edit_code?d.Machines.find(x=>x.maintenance_code===p.edit_code):null; if(p.edit_code&&!old)fail_('ไม่พบเครื่อง'); revision_(old,p); const m=cleanMachine_(p,old,d); const changes=[{sheet:'Machines',before:old,after:m}]; if(old&&old.maintenance_code!==m.maintenance_code){['Contracts','Maintenance'].forEach(sheet=>d[sheet].filter(r=>r.maintenance_code===old.maintenance_code).forEach(r=>changes.push({sheet,before:r,after:Object.assign({},r,{maintenance_code:m.maintenance_code,updated_at:timestamp_(),revision:Number(r.revision)+1})})));} if(p.contract){if(old)fail_('กรุณาเพิ่มสัญญาจากรายละเอียดเครื่อง'); changes.push(...contractChanges_(p.contract,d,m.maintenance_code));} return changes;}); }
 function saveContract(url,p) {return mutate_(url,p,d=>{if(!d.Machines.some(m=>m.maintenance_code===p.maintenance_code))fail_('ไม่พบเครื่อง'); return contractChanges_(p,d,p.maintenance_code);});}
 function saveMaintenance(url,p) {return mutate_(url,p,d=>{const old=d.Maintenance.find(x=>x.pm_id===p.pm_id); if(!old)fail_('ไม่พบรอบ PM'); revision_(old,p);
  if(!d.Machines.some(m=>m.maintenance_code===old.maintenance_code)||!d.Contracts.some(c=>c.contract_id===old.contract_id&&c.maintenance_code===old.maintenance_code))fail_('ความสัมพันธ์เครื่องและสัญญาไม่ถูกต้อง กรุณาให้ผู้ดูแลตรวจสอบ');
- const r=Object.assign({},old); ['appointment_date','actual_pm_date'].forEach(k=>r[k]=date_(p[k],true)); ['job_number','reason','po_number','qt_number','notes'].forEach(k=>r[k]=text_(p[k])); ['is_package','has_attachment'].forEach(k=>r[k]=bool_(p[k])); r.status=p.status;
+ const r=Object.assign({},old); if(p.original_due_date!==undefined){r.original_due_date=date_(p.original_due_date);const c=d.Contracts.find(c=>c.contract_id===old.contract_id);if(r.original_due_date<c.start_date||r.original_due_date>c.end_date)fail_('กำหนดเดิมต้องอยู่ในช่วงสัญญา');const peers=d.Maintenance.filter(x=>x.contract_id===old.contract_id&&x.pm_id!==old.pm_id);if(peers.some(x=>Number(x.round_no)<Number(old.round_no)?x.original_due_date>=r.original_due_date:x.original_due_date<=r.original_due_date))fail_('กำหนด PM ต้องเรียงตามรอบและไม่ซ้ำ');} ['appointment_date','actual_pm_date'].forEach(k=>r[k]=date_(p[k],true)); ['job_number','reason','po_number','qt_number','notes'].forEach(k=>r[k]=text_(p[k])); ['is_package','has_attachment'].forEach(k=>r[k]=bool_(p[k])); r.status=p.status;
  if(!STATUSES.includes(r.status))fail_('สถานะไม่ถูกต้อง'); if(TERMINAL.includes(old.status)&&(!bool_(p.confirm_terminal)||!text_(p.change_reason)))fail_('แก้ผลที่ปิดแล้วต้องยืนยันและระบุเหตุผล');
  if(r.status==='COMPLETED'&&(!r.actual_pm_date||r.actual_pm_date>today_()))fail_('งานเสร็จต้องมีวันทำจริงซึ่งไม่อยู่ในอนาคต');
  if(['CANCELLED','NOT_REQUIRED'].includes(r.status)&&!r.reason)fail_('กรุณาระบุเหตุผลการยกเลิก/ไม่ต้องทำ');
@@ -180,6 +188,33 @@ function saveMaintenance(url,p) {return mutate_(url,p,d=>{const old=d.Maintenanc
  if(r.status==='UPCOMING'&&r.original_due_date<=today_())r.status='PENDING'; r.updated_at=timestamp_(); r.revision=Number(old.revision)+1;
  return [{sheet:'Maintenance',before:old,after:r}]; });}
 function saveSetting(url,p) {return mutate_(url,p,d=>{const old=p.setting_id?d.Settings.find(x=>x.setting_id===p.setting_id):null; if(p.setting_id&&!old)fail_('ไม่พบค่าตั้งต้น'); if(old&&p.updated_at!==old.updated_at)fail_('ค่าตั้งต้นถูกแก้ไขโดยผู้อื่น กรุณาโหลดใหม่'); const category=required_(p.category,'หมวด'); if(!['brand','model','service_area','customer_type','pm_condition','discontinued_model'].includes(category))fail_('หมวดไม่ถูกต้อง'); const value=required_(p.value,'ค่า'); if(d.Settings.some(x=>x.setting_id!==(old&&old.setting_id)&&x.category===category&&x.value===value))fail_('ค่าตั้งต้นซ้ำ'); return [{sheet:'Settings',before:old,after:{setting_id:old?old.setting_id:uuid_(),category,value,label:required_(p.label,'ชื่อแสดง'),active:bool_(p.active),sort_order:integer_(p.sort_order||0,0,9999,'ลำดับ'),updated_at:timestamp_()}}];});}
+function deletionTargets_(d,sheet,id) {
+ if(!Object.prototype.hasOwnProperty.call(KEYS,sheet))fail_('หมวดข้อมูลไม่ถูกต้อง');
+ const record=d[sheet].find(r=>String(r[KEYS[sheet]])===String(id));if(!record)fail_('ไม่พบข้อมูล กรุณาโหลดใหม่');
+ const targets=[{sheet,before:record,after:null}];
+ if(sheet==='Machines'){
+  d.Contracts.filter(r=>r.maintenance_code===id).forEach(r=>targets.push({sheet:'Contracts',before:r,after:null}));
+  d.Maintenance.filter(r=>r.maintenance_code===id).forEach(r=>targets.push({sheet:'Maintenance',before:r,after:null}));
+ }else if(sheet==='Contracts')d.Maintenance.filter(r=>r.contract_id===id).forEach(r=>targets.push({sheet:'Maintenance',before:r,after:null}));
+ return targets;
+}
+function deleteRecord(url,p) {return mutate_(url,p,d=>{
+ if(!bool_(p.confirm_delete)||!text_(p.change_reason))fail_('กรุณายืนยันการลบพร้อมเหตุผล');
+ const targets=deletionTargets_(d,p.sheet,p.entity_id);
+ const stamp=c=>[c.sheet,String(c.before[KEYS[c.sheet]]),String(c.before.revision||c.before.updated_at)];
+ const expected=targets.map(stamp).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+ const supplied=(p.targets||[]).map(x=>[x.sheet,String(x.id),String(x.version)]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+ if(JSON.stringify(expected)!==JSON.stringify(supplied))fail_('ข้อมูลหรือรายการที่เกี่ยวข้องเปลี่ยนแล้ว กรุณาโหลดใหม่ก่อนลบ');
+ if(p.sheet==='Maintenance'){
+  const old=targets[0].before,c=d.Contracts.find(c=>c.contract_id===old.contract_id);
+  if(!c)fail_('ไม่พบสัญญาของรอบ PM');
+  const remaining=d.Maintenance.filter(r=>r.contract_id===old.contract_id&&r.pm_id!==old.pm_id).sort((a,b)=>Number(a.round_no)-Number(b.round_no));
+  targets.push({sheet:'Contracts',before:c,after:Object.assign({},c,{total_rounds:remaining.length,updated_at:timestamp_(),revision:Number(c.revision)+1})});
+  remaining.forEach((r,i)=>targets.push({sheet:'Maintenance',before:r,after:Object.assign({},r,{round_no:i+1,round_total:remaining.length,updated_at:timestamp_(),revision:Number(r.revision)+1})}));
+ }
+ return targets;
+});}
+
 function monthBounds_(month) {if(!/^\d{4}-\d{2}$/.test(month||''))fail_('กรุณาเลือกเดือน'); const start=date_(month+'-01'); return {start,end:new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5)),0)).toISOString().slice(0,10)};}
 function summary_(d,month,now) {const b=monthBounds_(month), real=d.Maintenance.filter(p=>p.status!=='NOT_REQUIRED'); const open=p=>!TERMINAL.includes(p.status); const expiry=new Date(now+'T00:00:00Z'); expiry.setUTCDate(expiry.getUTCDate()+30); const exp=expiry.toISOString().slice(0,10); return {machines:d.Machines.length,due:real.filter(p=>p.original_due_date>=b.start&&p.original_due_date<=b.end).length,overdue:real.filter(p=>open(p)&&p.original_due_date<b.start).length,completed:real.filter(p=>p.status==='COMPLETED'&&p.actual_pm_date>=b.start&&p.actual_pm_date<=b.end).length,cancelled:real.filter(p=>p.status==='CANCELLED'&&p.original_due_date>=b.start&&p.original_due_date<=b.end).length,expiring:d.Contracts.filter(c=>c.contract_status==='ACTIVE'&&c.end_date>=now&&c.end_date<=exp).length};}
 function getAppData(url,filters) {return appData_(readAll_(openDatabase_(url)),filters&&filters.month);}
@@ -207,7 +242,7 @@ function getMonthlyReport(url,filters) {return report_(readAll_(openDatabase_(ur
 
 /** Internal adapter HTML is bundled here; no separate HTML file is required in Apps Script. */
 function bridgePage_(origin,channel) {
- return "<!DOCTYPE html><html lang=\"th\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>MM data connection</title></head><body>\n<p>การเชื่อมต่อข้อมูล MM พร้อมแล้ว คุณสามารถกลับไปใช้งานที่เว็บไซต์ GitHub Pages ได้</p>\n<script>\n(function(){\n 'use strict';\n const origin=<?!= frontendOriginJson ?>;\n const channel=<?!= channelJson ?>;\n const scope='mm-bridge-v1';\n const methods=new Set(['setupDatabase','getAppData','previewSchedule','saveMachine','saveContract','saveMaintenance','saveSetting','getMonthlyReport','retryOperation']);\n if(!origin||!channel||window.top===window)return;\n window.addEventListener('message',function(event){\n  const m=event.data;\n  if(event.source!==window.top||event.origin!==origin||!m||m.scope!==scope||m.kind!=='request'||m.channel!==channel||typeof m.id!=='string'||m.id.length>160||!methods.has(m.method)||typeof m.sheetUrl!=='string')return;\n  const reply=result=>event.source.postMessage(Object.assign({scope,kind:'result',channel,id:m.id},result),origin);\n  google.script.run.withSuccessHandler(result=>reply({result})).withFailureHandler(e=>reply({error:String(e.message||e)})).bridgeCall(m.sheetUrl,m.method,m.payload);\n });\n window.top.postMessage({scope,kind:'ready',channel},origin);\n})();\n</script></body></html>\r\n"
+ return "<!DOCTYPE html><html lang=\"th\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>MM data connection</title></head><body>\n<p>การเชื่อมต่อข้อมูล MM พร้อมแล้ว คุณสามารถกลับไปใช้งานที่เว็บไซต์ GitHub Pages ได้</p>\n<script>\n(function(){\n 'use strict';\n const origin=<?!= frontendOriginJson ?>;\n const channel=<?!= channelJson ?>;\n const scope='mm-bridge-v1';\n const methods=new Set(['setupDatabase','getAppData','previewSchedule','saveMachine','saveContract','saveMaintenance','saveSetting','deleteRecord','getMonthlyReport','retryOperation']);\n if(!origin||!channel||window.top===window)return;\n window.addEventListener('message',function(event){\n  const m=event.data;\n  if(event.source!==window.top||event.origin!==origin||!m||m.scope!==scope||m.kind!=='request'||m.channel!==channel||typeof m.id!=='string'||m.id.length>160||!methods.has(m.method)||typeof m.sheetUrl!=='string')return;\n  const reply=result=>event.source.postMessage(Object.assign({scope,kind:'result',channel,id:m.id},result),origin);\n  google.script.run.withSuccessHandler(result=>reply({result})).withFailureHandler(e=>reply({error:String(e.message||e)})).bridgeCall(m.sheetUrl,m.method,m.payload);\n });\n window.top.postMessage({scope,kind:'ready',channel},origin);\n})();\n</script></body></html>\r\n"
   .replace('<?!= frontendOriginJson ?>',JSON.stringify(origin).replace(/</g,'\\u003c'))
   .replace('<?!= channelJson ?>',JSON.stringify(channel));
 }
