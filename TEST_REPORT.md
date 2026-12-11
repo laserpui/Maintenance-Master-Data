@@ -157,3 +157,10 @@ Machine Data และ Maintenance ใช้ 20 รายการต่อห�
 
 ## รุ่นสำหรับยี่ห้ออื่นๆ
 เมื่อเลือกยี่ห้ออื่นๆ ช่องรุ่นเป็นข้อความ required และแสดงค่าเดิมในโหมดแก้ไข เมื่อเปลี่ยนเป็นยี่ห้อมาตรฐาน กลับเป็น Dropdown และล้างรุ่นเดิม ทดสอบ catalog switching/legacy/required และ adapter 12/12 ผ่าน ไม่มีการแก้ Backend หรือข้อมูลจริง
+
+
+## UX/UI refresh — 11 December 2026
+
+Rebuilt the visual system with a navy sidebar, blue primary actions, readable status badges, Thai navigation with English secondary labels, clearer form groups and date guidance, visible keyboard focus, and a skip link. At widths up to 760px, tables become two-column cards with field labels, including detail dialogs and Settings. Mobile inputs use 16px text and row actions have at least 44px height. Preserved existing IDs, event handlers, RPC/authorization, CRUD confirmations, PM scheduling, history, pagination, CSV/TXT and report rules. Backend unchanged.
+
+Validation: all 11 existing tests/*.cjs suites passed (including 37 core, 12 transport, 8 contract-editing and 25 CRUD checks); JavaScript syntax checked. Tests use simulated services; no customer records were created, edited or deleted for testing. Live Pages responsive verification follows deployment.
